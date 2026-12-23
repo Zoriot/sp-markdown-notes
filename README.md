@@ -38,12 +38,16 @@ runtime-served files.
 
 The folder is scanned when you choose **Load** or **Refresh**. The panel does
 not rescan on a timer or when it gains focus, so a path or search you are
-still typing stays put. On the desktop app, scripts that only use Node's
-`fs` and `path` modules run in the main process and are limited to about 5
-seconds. The `timeout` in `nodeScriptConfig` applies when the host runs the
-script in a child process. A vault with thousands of notes, or a folder on a
-network drive, can block the app for that scan and then fail. Use **Refresh**
-after files change.
+still typing stays put. Use **Refresh** after files change.
+
+The folder scan runs in a separate Node process, so a large vault does not
+block the app while it is read. **Scan timeout (seconds)** in the panel sets how
+long a scan may run before it is stopped: the default is 60 seconds, and values
+from 5 to 300 are accepted (300 is Super Productivity's limit). Raise it for a
+vault with many thousands of notes or a folder on a network drive. Super
+Productivity runs scripts that only use Node's `fs`, `path`, or `os` modules
+inside the app with a fixed 5 second limit and ignores the requested timeout,
+so the scan script also loads `util` to run in a child process instead.
 
 The plugin is desktop-only. The web and mobile apps cannot grant access to a
 local folder. The configured folder and folder-to-project mappings stay in

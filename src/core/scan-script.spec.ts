@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { execFileSync } from 'node:child_process';
 import { READ_MARKDOWN_NOTE_SCRIPT, SCAN_MARKDOWN_DIRECTORY_SCRIPT } from './scan-script';
 import type { ReadMarkdownNoteResult, ScanMarkdownDirectoryResult } from './types';
 
@@ -28,33 +29,39 @@ const runReadScript = async (
   return fn(require, [rootPath, notePath]);
 };
 
-const runScanScriptInDirectExecutorSandbox = async (
+// Mirrors canExecuteDirectly() in Super Productivity's electron/plugin-node-executor.ts.
+// Scripts that match none of these patterns run in-process with a fixed 5s limit.
+const HOST_SPAWN_PATTERNS =
+  /require\s*\(\s*['"`](?!fs|path|os)[^'"]+['"`]\s*\)|child_process|exec|spawn|eval|Function|process\.exit/;
+const hostRunsInProcess = (script: string): boolean => !HOST_SPAWN_PATTERNS.test(script);
+
+// Mirrors executeViaSpawn() in Super Productivity's electron/plugin-node-executor.ts.
+const runScanScriptInSpawnExecutor = async (
   rootPath: string,
 ): Promise<ScanMarkdownDirectoryResult> => {
-  const sandbox = {
-    require: (moduleName: string): unknown => {
-      if (moduleName === 'fs') return fs;
-      if (moduleName === 'path') return path;
-      if (moduleName === 'os') return os;
-      throw new Error(`Module '${moduleName}' is not allowed`);
-    },
-    JSON,
-    args: [rootPath],
-    __result: undefined as ScanMarkdownDirectoryResult | undefined,
-  };
-  const context = vm.createContext(sandbox);
   const wrappedScript = `
+    'use strict';
     (async function() {
-      const result = await (async function() {
-        ${SCAN_MARKDOWN_DIRECTORY_SCRIPT}
-      })();
-      __result = result;
-    })().catch(err => { throw err; });
+      const args = ${JSON.stringify([rootPath])};
+      try {
+        const result = await (async function() {
+          ${SCAN_MARKDOWN_DIRECTORY_SCRIPT}
+        })();
+        console.log(JSON.stringify({ __result: result }));
+      } catch (error) {
+        console.error(JSON.stringify({ __error: error.message || String(error) }));
+        process.exit(1);
+      }
+    })();
   `;
-
-  await vm.runInContext(wrappedScript, context, { timeout: 5000 });
-  if (!sandbox.__result) throw new Error('Missing scan result');
-  return sandbox.__result;
+  const stdout = execFileSync(process.execPath, ['--no-warnings', '-e', wrappedScript], {
+    encoding: 'utf8',
+    env: { NODE_ENV: 'production' },
+    timeout: 10000,
+  });
+  const parsed = JSON.parse(stdout.trim()) as { __result?: ScanMarkdownDirectoryResult };
+  if (!parsed.__result) throw new Error('Missing scan result');
+  return parsed.__result;
 };
 
 const runReadScriptInDirectExecutorSandbox = async (
@@ -136,11 +143,19 @@ test('scan script returns markdown metadata without note content', async () => {
   assert.equal(Object.prototype.hasOwnProperty.call(result.notes[0], 'content'), false);
 });
 
-test('scan script runs in the direct nodeExecution sandbox without Buffer global', async () => {
+test('scan script is routed to the host child process so its timeout applies', () => {
+  assert.equal(hostRunsInProcess(SCAN_MARKDOWN_DIRECTORY_SCRIPT), false);
+});
+
+test('read script stays on the fast in-process host path', () => {
+  assert.equal(hostRunsInProcess(READ_MARKDOWN_NOTE_SCRIPT), true);
+});
+
+test('scan script runs in the host child-process executor', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-md-notes-'));
   fs.writeFileSync(path.join(root, 'Root.md'), '# Root Note\nBody');
 
-  const result = await runScanScriptInDirectExecutorSandbox(root);
+  const result = await runScanScriptInSpawnExecutor(root);
 
   assert.equal(result.success, true);
   assert.equal(result.errors.length, 0);
@@ -155,7 +170,7 @@ test('scan script preserves valid text around invalid UTF-8 bytes in titles', as
     new Uint8Array([0x23, 0x20, 0x41, 0x20, 0xff, 0x20, 0x42, 0x20, 0xe2, 0x82, 0xac]),
   );
 
-  const result = await runScanScriptInDirectExecutorSandbox(root);
+  const result = await runScanScriptInSpawnExecutor(root);
 
   assert.equal(result.success, true);
   assert.equal(result.errors.length, 0);

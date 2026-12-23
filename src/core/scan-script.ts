@@ -75,6 +75,11 @@ const decodeUtf8 = (bytes, length) => {
 export const SCAN_MARKDOWN_DIRECTORY_SCRIPT = `
 const fs = require('fs');
 const path = require('path');
+// Super Productivity runs scripts that only require fs, path, or os inside the
+// app process with a fixed 5 second limit and ignores the requested timeout.
+// Requiring another built-in module sends the scan to a child process, where
+// the configured scan timeout applies and a long scan does not block the app.
+require('util');
 
 const [rootPathArg] = args;
 const rootInput = String(rootPathArg || '');

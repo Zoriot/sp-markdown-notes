@@ -6,7 +6,14 @@ import {
   SCAN_MARKDOWN_DIRECTORY_SCRIPT,
 } from '../core/scan-script';
 import { sanitizeMarkdownHtml } from '../core/markdown-sanitizer';
-import { loadMarkdownNotesConfig, saveMarkdownNotesConfig } from '../core/config-storage';
+import {
+  MAX_SCAN_TIMEOUT_SECONDS,
+  MIN_SCAN_TIMEOUT_SECONDS,
+  emptyMarkdownNotesConfig,
+  loadMarkdownNotesConfig,
+  normalizeScanTimeoutSeconds,
+  saveMarkdownNotesConfig,
+} from '../core/config-storage';
 import type {
   MarkdownNote,
   MarkdownNoteGroup,
@@ -69,13 +76,8 @@ if (!appEl) {
   throw new Error('Missing app root');
 }
 
-const emptyConfig = (): MarkdownNotesConfig => ({
-  rootPath: '',
-  projectMappings: {},
-});
-
 const state: AppState = {
-  config: emptyConfig(),
+  config: emptyMarkdownNotesConfig(),
   projects: [],
   notes: [],
   groups: [],
@@ -175,7 +177,10 @@ const toReadResult = (value: unknown): ReadMarkdownNoteResult => {
   };
 };
 
-const scanNotes = async (rootPath: string): Promise<ScanMarkdownDirectoryResult> => {
+const scanNotes = async (
+  rootPath: string,
+  timeoutSeconds: number,
+): Promise<ScanMarkdownDirectoryResult> => {
   if (!api?.executeNodeScript) {
     throw new Error('Local folder access is available only in the desktop app.');
   }
@@ -183,7 +188,7 @@ const scanNotes = async (rootPath: string): Promise<ScanMarkdownDirectoryResult>
   const result = await api.executeNodeScript({
     script: SCAN_MARKDOWN_DIRECTORY_SCRIPT,
     args: [rootPath],
-    timeout: 30000,
+    timeout: normalizeScanTimeoutSeconds(timeoutSeconds) * 1000,
   });
 
   if (!result.success) {
@@ -280,7 +285,10 @@ const refresh = async (): Promise<void> => {
 
   try {
     state.projects = await loadProjects();
-    const result = await scanNotes(requestedRootPath);
+    const result = await scanNotes(
+      requestedRootPath,
+      state.config.scanTimeoutSeconds,
+    );
     if (requestedRootPath !== state.config.rootPath.trim()) {
       return;
     }
@@ -593,6 +601,11 @@ const renderContent = (): void => {
 
 let shellMounted = false;
 
+const applyScanTimeoutInput = (input: HTMLInputElement): void => {
+  state.config.scanTimeoutSeconds = normalizeScanTimeoutSeconds(input.value);
+  input.value = String(state.config.scanTimeoutSeconds);
+};
+
 const mountShell = (): void => {
   appEl.innerHTML = `
     <div class="shell">
@@ -602,6 +615,16 @@ const mountShell = (): void => {
           <input id="rootPath" type="text" placeholder="/path/to/obsidian-vault" />
           <button type="submit">Load</button>
         </div>
+        <label class="timeout-row" for="scanTimeout">
+          <span>Scan timeout (seconds)</span>
+          <input
+            id="scanTimeout"
+            type="number"
+            min="${MIN_SCAN_TIMEOUT_SECONDS}"
+            max="${MAX_SCAN_TIMEOUT_SECONDS}"
+            step="1"
+          />
+        </label>
       </form>
       <div class="toolbar">
         <input id="search" type="search" placeholder="Search notes" />
@@ -619,15 +642,22 @@ const mountShell = (): void => {
   const searchInput = document.getElementById('search') as HTMLInputElement;
   const formEl = document.getElementById('configForm') as HTMLFormElement;
   const refreshBtn = document.getElementById('refreshBtn') as HTMLButtonElement;
+  const timeoutInput = document.getElementById('scanTimeout') as HTMLInputElement;
 
   rootInput.value = state.config.rootPath;
+  timeoutInput.value = String(state.config.scanTimeoutSeconds);
   searchInput.value = state.search;
 
   formEl.addEventListener('submit', (event) => {
     event.preventDefault();
     state.config.rootPath = rootInput.value.trim();
+    applyScanTimeoutInput(timeoutInput);
     void saveConfig();
     void refresh();
+  });
+  timeoutInput.addEventListener('change', () => {
+    applyScanTimeoutInput(timeoutInput);
+    void saveConfig();
   });
   refreshBtn.addEventListener('click', refreshIfIdle);
   searchInput.addEventListener('input', () => {
