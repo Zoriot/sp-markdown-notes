@@ -53,4 +53,6 @@ export interface MarkdownNoteGroup {
 export interface MarkdownNotesConfig {
   rootPath: string;
   projectMappings: Record<string, string>;
+  /** How long a folder scan may run before the host stops it, in seconds. */
+  scanTimeoutSeconds: number;
 }
